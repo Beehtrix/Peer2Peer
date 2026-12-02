@@ -4,8 +4,13 @@ All five npm packages (`@peer2peer/core`, `relay`, `codex-bridge`, `cli` and `ex
 
 ## Unreleased
 
-### Fixed
+### Security
 
+- **`ws` 8.23.0 in the relay and the CLI ([GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)).** `ws` before 8.23.0 answers every ping with a pong automatically and without a bound, so a peer that floods pings while not reading could make the other side buffer pongs until it ran out of memory. On a relay, any client could do that; in the CLI (and the Claude Code mod's bundled copy), a relay could. Updated from 8.22.0 in `@peer2peer/relay` and `@peer2peer/cli`, and the mod's bundle is rebuilt.
+
+### Fixes
+
+- **The Codex bridge reads a session's rollout file one read at a time.** A tool call, an incoming message and a release request can each refresh the session's sandbox mode at once. Two reads from the same offset counted lines twice and left the offset past the end of the file, so the next read saw "the rollout file shrank" and distrusted the session for good: everything from other people was held and every release refused until Codex restarted. Overlapping reads could also garble a turn context. Refreshes now queue.
 - **Core: a refresh's work bounds are metered with a monotonic clock, and tests can inject it (#125).** `refreshIdentity` measured the chain-work budget with `Date.now()` (whole milliseconds, and it can jump) and each relay's checking share with `performance.now()`. Both now use one clock, `performance.now()` by default, which a new `clock` option replaces. The admission tests (T1) pass a clock that advances a fixed amount per read, so they model a slower machine exactly instead of depending on how busy the CI runner is. Under load they failed now and then; the cause was the tests, not the per-relay shares: with the other relays sending nothing at all, the honest relay's refresh came out the same as with the junk. A new test checks that an honest relay needing several checks gets its whole share however much junk the others send, which fails if the relays share one checking budget.
 
 ## 0.1.4
