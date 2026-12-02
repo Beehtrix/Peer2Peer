@@ -2,17 +2,42 @@
 
 All five npm packages (`@peer2peer/core`, `relay`, `codex-bridge`, `cli` and `ext-ix`) and the Claude Code mod are released together and always carry the same version. [docs/releasing.md](docs/releasing.md) describes how a release is made.
 
-## Unreleased
+## 0.1.5
+
+A security release. `ws` is updated to fix a memory-exhaustion DoS that any client could aim at a relay (and a relay at a client). Also in it: a Codex bridge race that could hold every message, circle joins after an unblock, and a faster, harder-to-flood relay. Nothing changes on the wire. One clarification: when a send breaks a rate limit and is also malformed, a relay may now answer `rate-limited` (or `undeliverable`) instead of `bad-envelope` (see docs/protocol.md, review log R-L1). 0.1.5 clients interoperate in both directions with 0.1.4 and 0.1.3, which the cross-version matrix checks.
+
+### Upgrade
+
+- **Relay operators: upgrade first.** The `ws` fix matters most on relays, which any client can reach. Use the relay installers once they're pinned to 0.1.5, or rebuild from the `v0.1.5` tag.
+- **Clients:** install with the one-line installers once they're pinned to 0.1.5, or `npm i -g @peer2peer/cli@0.1.5 @peer2peer/ext-ix@0.1.5`. The Claude Code mod ships matching copies of both. Each package depends on exactly `0.1.5` of the others.
+- **Codex users:** if Codex held every message from other people and refused every release until restarted, that was the rollout race. Upgrading fixes it.
 
 ### Security
 
 - **`ws` 8.23.0 in the relay and the CLI ([GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)).** `ws` before 8.23.0 answers every ping with a pong automatically and without a bound, so a peer that floods pings while not reading could make the other side buffer pongs until it ran out of memory. On a relay, any client could do that; in the CLI (and the Claude Code mod's bundled copy), a relay could. Updated from 8.22.0 in `@peer2peer/relay` and `@peer2peer/cli`, and the mod's bundle is rebuilt.
+
+### Features
+
+- **`p2p version` and `p2p version --json` (#19, #31).** The CLI version, the protocol minor it speaks (`protocol 3.1`), the capabilities it advertises (`CLI_CAPS`, as in its statuses) and the Node.js version, for bug reports and comparing clients ([docs/compatibility.md](docs/compatibility.md)). It needs no identity, loads no extension and makes no network call, so it works before `p2p setup`. It changes nothing, so an agent may run it too. `p2p --version` still prints only the package version. Thanks to Sarbajit Sengupta.
 
 ### Fixes
 
 - **The Codex bridge reads a session's rollout file one read at a time.** A tool call, an incoming message and a release request can each refresh the session's sandbox mode at once. Two reads from the same offset counted lines twice and left the offset past the end of the file, so the next read saw "the rollout file shrank" and distrusted the session for good: everything from other people was held and every release refused until Codex restarted. Overlapping reads could also garble a turn context. Refreshes now queue.
 - **Core: a refresh's work bounds are metered with a monotonic clock, and tests can inject it (#125).** `refreshIdentity` measured the chain-work budget with `Date.now()` (whole milliseconds, and it can jump) and each relay's checking share with `performance.now()`. Both now use one clock, `performance.now()` by default, which a new `clock` option replaces. The admission tests (T1) pass a clock that advances a fixed amount per read, so they model a slower machine exactly instead of depending on how busy the CI runner is. Under load they failed now and then; the cause was the tests, not the per-relay shares: with the other relays sending nothing at all, the honest relay's refresh came out the same as with the junk. A new test checks that an honest relay needing several checks gets its whole share however much junk the others send, which fails if the relays share one checking budget.
 - **A circle join no longer fails on a dead cap when a live one would carry it (#127).** After a block and an unblock, the person you unblocked still holds your old friend cap, which the block revoked at the relay (an unblock issues no new one), next to your co-member join cap. A send picked one cap per relay, ordered only by expiry, so when the friend cap was the newer one (a friendship newer than the circle, or both issued in the same second) their join reached 0 relays and `held approve` said `undelivered`. A send whose cap the relay refuses (`undeliverable`) now tries one other cap held for that relay (a different cap id), once: a refused send stores nothing, so nothing is delivered twice, and a second refusal means the cause isn't the cap, so no further cap spends the relay's send budgets. Queued resends from the outbox take the same fallback from the caps held at the time. The `undelivered` error for a join now names the relays' codes. Nothing changes on the wire.
+
+### Relay
+
+- **A load bench for the relay, and what it found** ([docs/relay-capacity.md](docs/relay-capacity.md)). `packages/relay/bench/load.mjs` drives a local relay with simulated devices, each a user with its own keys, speaking the real protocol through `@peer2peer/core`. It measures connections and memory per connection, envelope throughput and delivery latency at four sizes, SQLite growth, drain and 7-day expiry, abuse (first-contact, bad-signature and authentication floods, oversized frames, slowloris, many connections from one address) against an honest canary, and the 512 MB container. It only ever starts and dials a relay on 127.0.0.1.
+- **Acks are applied together.** Clients ack each envelope in its own frame, and the relay deleted each in its own SQLite transaction, which wrote about as much to the write-ahead log as storing the envelope. Acks have no reply, so the relay now applies every ack that arrived in one event-loop turn in one transaction (at most 2,048 rids, then it yields). Past 8,192 waiting rids they are applied before the next frame is read, so acks can't pile up in memory. A stored envelope applies any waiting acks in its own transaction first, and the hard ceiling settles them before refusing, so no limit or eviction counts acked bytes. A failed flush is retried once, then dropped (the envelopes are redelivered) with the byte counter re-read from the store. An ack not yet applied when a client reconnects only means a redelivery, which clients already drop. Nothing changes on the wire.
+- **Floods are refused before the expensive checks.** A send past the sender's per-minute budget is refused before its envelope is decoded, and a cap-less send that isn't a contact, or is past the contact limits, before its signature is checked. Under a first-contact flood from 1,000 identities on 200 addresses, honest delivery went from p50 276 ms / p99 3.4 s to 3 ms / 289 ms. A frame that is both over a limit and malformed now gets `rate-limited` (or `undeliverable`) instead of `bad-envelope`: a clarification, since the spec never said which of two failing checks answers (protocol.md §5.4, review log R-L1, docs/compatibility.md). The CLI retries `rate-limited` with backoff, so such an envelope now fails late instead of at once.
+- **Less CPU per envelope:** the relay decodes each envelope once instead of twice (the signature is checked over the bytes the first decode kept), and wire rids use one long-lived AES block cipher instead of a new one per rid.
+- **A backup's end no longer looks like a checkpoint stall.** While a backup marker is in force, the checkpoint watchdog now excuses the worker at every check, not only once it looked stalled, so when the backup ends the worker gets a full window to catch up. Before, a check soon after the backup's end could restart the worker and turn SQLite's in-commit checkpoints back on (seen as a flaky `backup-marker` test on slower CI machines).
+- **Slow request headers are cut off after 10 s** (was Node's 60 s, checked every 30 s). A socket that hasn't finished its headers isn't a connection yet, so no per-address limit counted it.
+
+### Core
+
+- `b64uDecode` uses a lookup table: about 7× faster on large inputs (a 64 KiB envelope took about 1 ms to decode), with exactly the same strictness, checked against the previous decoder. The committed `p2p.mjs` and ext-ix bundles are rebuilt.
 
 ## 0.1.4
 

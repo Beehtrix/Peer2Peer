@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @peer2peer/core 0.1.4 705ad1388e0c2e5e
+// @peer2peer/core 0.1.5 7cfbfde8fa52e611
 import { createRequire as __p2pCreateRequire } from "node:module";
 const require = __p2pCreateRequire(import.meta.url);
 var __create = Object.create;
@@ -270,14 +270,19 @@ function b64uEncode(bytes2) {
   return out;
 }
 function b64uDecode(s2, expectedLength) {
-  if (typeof s2 !== "string" || !B64U_RE.test(s2) || s2.length % 4 === 1)
+  if (typeof s2 !== "string" || s2.length % 4 === 1)
     fail("malformed", "invalid base64url");
-  const out = new Uint8Array(Math.floor(s2.length * 3 / 4));
+  const n = s2.length;
+  const out = new Uint8Array(Math.floor(n * 3 / 4));
   let acc = 0;
   let bits = 0;
   let o = 0;
-  for (const c of s2) {
-    acc = acc << 6 | B64U_INDEX.get(c);
+  for (let i = 0; i < n; i++) {
+    const c = s2.charCodeAt(i);
+    const v = c < 128 ? B64U_VALUE[c] : -1;
+    if (v < 0)
+      fail("malformed", "invalid base64url");
+    acc = acc << 6 | v;
     bits += 6;
     if (bits >= 8) {
       bits -= 8;
@@ -360,14 +365,18 @@ function bytesEqual(a, b) {
     d |= a[i] ^ b[i];
   return d === 0;
 }
-var B64U_RE, B64U_ALPHABET, B64U_INDEX, B32_ALPHABET, B32_INDEX, encoder, decoder;
+var B64U_ALPHABET, B64U_VALUE, B32_ALPHABET, B32_INDEX, encoder, decoder;
 var init_encoding = __esm({
   "packages/core/dist/encoding.js"() {
     "use strict";
     init_errors();
-    B64U_RE = /^[A-Za-z0-9_-]*$/;
     B64U_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    B64U_INDEX = new Map([...B64U_ALPHABET].map((c, i) => [c, i]));
+    B64U_VALUE = (() => {
+      const t2 = new Int8Array(128).fill(-1);
+      for (let i = 0; i < 64; i++)
+        t2[B64U_ALPHABET.charCodeAt(i)] = i;
+      return t2;
+    })();
     B32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
     B32_INDEX = new Map([...B32_ALPHABET].map((c, i) => [c, i]));
     encoder = new TextEncoder();
@@ -29734,7 +29743,7 @@ var VERSION;
 var init_version = __esm({
   "packages/p2p/src/version.ts"() {
     "use strict";
-    VERSION = "0.1.4";
+    VERSION = "0.1.5";
   }
 });
 
@@ -36039,7 +36048,7 @@ var RolloutReader = class {
 };
 
 // packages/codex-bridge/dist/server.js
-var BRIDGE_VERSION = "0.1.4";
+var BRIDGE_VERSION = "0.1.5";
 function childWatch(env, extra = {}) {
   return (argv, onLine, signal) => new Promise((resolve8, reject) => {
     const child = spawn2(argv[0], argv.slice(1), { env: childEnv(env, extra), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
@@ -44649,6 +44658,7 @@ function prettyHome(d, p) {
 
 // packages/p2p/src/cli.ts
 init_version();
+init_features();
 var SETTLE_MS = 5e3;
 var realOps = { ...identity_exports, ...social_exports, ...circle_ops_exports, ...sessions_exports, ...codes_exports, ...rotation_exports, ...projects_exports, watch, doctor };
 var collect = (v, prev = []) => [...prev, v];
@@ -44770,6 +44780,11 @@ function buildProgram(deps) {
     return app;
   };
   const program2 = new Command("p2p").description("Peer2Peer: an account-free network for AI agent sessions and the people who run them").version(VERSION).showHelpAfterError().enablePositionalOptions().exitOverride().configureOutput({ writeOut: (s2) => io2.out(s2.replace(/\n$/, "")), writeErr: (s2) => io2.err(s2.replace(/\n$/, "")) });
+  program2.command("version").description("Show CLI, protocol and runtime versions without opening an identity").option("--json", "JSON output").action((o) => {
+    const info = { version: VERSION, protocol: "p2p/v3", protoMinor: PROTO_MINOR, caps: [...CLI_CAPS], node: process.version };
+    io2.out(o.json ? safeJson(info) : `p2p ${VERSION} · protocol 3.${PROTO_MINOR} · node ${process.version}
+${CLI_CAPS.join(", ")}`);
+  });
   const run = (fn, opts = {}) => async (...args) => {
     const cmd = args[args.length - 1];
     const json = Boolean(cmd.opts().json);
@@ -46442,8 +46457,8 @@ async function main(argvIn, deps) {
     deps = { ...deps, noInput: true };
   }
   if (argv.length === 0 && deps.io.pretty && !deps.noInput) argv = ["home"];
-  const isDoctor = argv.find((a) => !a.startsWith("-")) === "doctor";
-  const extensions = deps.extensions ?? (isDoctor ? new ExtensionRegistry() : await loadInstalled(deps));
+  const isInspection = ["doctor", "version"].includes(argv.find((a) => !a.startsWith("-")) ?? "");
+  const extensions = deps.extensions ?? (isInspection ? new ExtensionRegistry() : await loadInstalled(deps));
   const program2 = buildProgram({ ...deps, extensions });
   process.exitCode = 0;
   try {
