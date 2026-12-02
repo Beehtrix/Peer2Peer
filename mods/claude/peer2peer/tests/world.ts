@@ -543,15 +543,20 @@ export const message = (w: World, over: Record<string, unknown> = {}) => ({
 
 export const lastStatus = (w: World) => [...ran(w, 'status')].reverse()[0]?.argv ?? []
 
+/** The most `growth(...).ratio` a linear call may show (about 4 when linear, about 16 when quadratic). */
+export const GROWTH_LIMIT = 10
+
 /**
  * How a call's cost grows from input size n to 4n: about 4 when linear, about 16 when quadratic, against
  * the same machine (a slow runner cancels out). The number of calls per timing is raised until n's
  * timing is about 10 ms, so a timer tick can't hide the growth.
  *
- * Each attempt times n and 4n as a paired sample (same load window), then keeps the lowest of those
- * pair ratios among samples whose small timing is not an outlier (inflated denominators are rejected
- * before minimizing). Taking independent "best of" for each size lets a quiet spell land only on n
- * and inflate the ratio under CI load; a quadratic scan stays ~16 every time.
+ * Each attempt times n and 4n as a paired sample (same load window), drops the pairs whose small timing
+ * is an outlier (more than 2x the fastest one), and takes the median of the remaining pairs' ratios. The
+ * median ignores both a lucky and an unlucky pair; a minimum would pick a pair whose small run was
+ * slowed and make a quadratic scan look cheaper than it is. Independent "best of" timings for each
+ * size would let a quiet spell land on only one size. The lowest attempt median is kept, so a noisy
+ * attempt is measured again (load noise is much less likely to repeat; a quadratic scan stays ~16).
  * `totalMs`: one round at 4n, for a loose absolute bound (seconds) beside the ratio.
  */
 export function growth(call: (n: number) => void, n: number): { ratio: number; totalMs: number } {
@@ -579,8 +584,6 @@ export function growth(call: (n: number) => void, n: number): { ratio: number; t
   }
   let ratio = Infinity
   let totalMs = Infinity
-  // Several attempts: keep the lowest pair ratio after rejecting inflated small timings.
-  // Load noise does not repeat; quadratic (~16) does.
   for (let attempt = 0; attempt < 5; attempt++) {
     const pairs: { small: number; big: number }[] = []
     for (let k = 0; k < 7; k++) {
@@ -589,12 +592,12 @@ export function growth(call: (n: number) => void, n: number): { ratio: number; t
     const floor = Math.min(...pairs.map(p => p.small))
     const kept = pairs.filter(p => p.small <= floor * 2)
     const use = kept.length > 0 ? kept : pairs
-    const best = Math.min(...use.map(p => p.big / Math.max(p.small, 1e-3)))
-    const bigOne = Math.min(...use.map(p => p.big / reps))
-    ratio = Math.min(ratio, best)
-    totalMs = Math.min(totalMs, bigOne)
-    // Clean enough: stop early. Still well under quadratic (~16).
-    if (ratio < 8) break
+    const ratios = use.map(p => p.big / Math.max(p.small, 1e-3)).sort((x, y) => x - y)
+    const median = (ratios[(ratios.length - 1) >> 1]! + ratios[ratios.length >> 1]!) / 2
+    ratio = Math.min(ratio, median)
+    totalMs = Math.min(totalMs, Math.min(...use.map(p => p.big / reps)))
+    // Clearly linear: stop early. Well under quadratic (~16).
+    if (median < 6) break
   }
   return { ratio, totalMs }
 }

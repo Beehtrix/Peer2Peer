@@ -95,6 +95,19 @@ describe('linear on adversarial input', () => {
   })
 })
 
+describe('the growth check has teeth', () => {
+  // A deliberately quadratic scan (about 100x from 10 KB to 100 KB) must not pass `growth(...) < LIMIT`.
+  // The stride keeps each call short enough to repeat, and `sink` keeps the loop from being removed.
+  let sink = 0
+  const quadratic = (s: string) => {
+    for (let i = 0; i < s.length; i += 50) for (let j = i; j < s.length; j += 50) sink += s.charCodeAt(j)
+  }
+  test('a quadratic scan fails the limit', { timeoutMs: 60_000 }, () => {
+    expect(growth(quadratic, n => 'a'.repeat(n))).toBeGreaterThanOrEqual(LIMIT)
+    expect(sink).toBeGreaterThan(0)
+  })
+})
+
 describe('queuedNote', () => {
   test('the address attribute never carries a double quote', () => {
     const note = queuedNote('p2p:ben@abcd-efgh-ijkl-mnop/a"b', { state: 'offline' }, 0)
