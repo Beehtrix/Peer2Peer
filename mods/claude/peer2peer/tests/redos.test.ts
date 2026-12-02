@@ -18,9 +18,11 @@ function run(f: (s: string) => unknown, input: string, reps: number): number {
 /**
  * How much longer `f` takes on a 100 KB input than on a 10 KB one: ~10 when linear, ~100 when quadratic.
  * Relative, so a slow runner passes: the repeat count is calibrated so the 10 KB timing is at least ~2 ms
- * (well above timer noise), the two sizes are timed alternately (a slow spell on a shared runner hits
- * both), each is the best of 5, and a ratio just over LIMIT (under 2x it) is measured again, up to 3 times,
- * keeping the lowest: noise doesn't repeat, a quadratic scan (~100) does every time and isn't retried.
+ * (well above timer noise). Each sample times 10 KB then 100 KB as a pair (same load window) and records
+ * that pair's ratio; independent "best of" for each size lets a quiet spell land only on the small input
+ * and look quadratic under CI load. Several attempts keep the lowest pair ratio among samples whose
+ * small timing is not an outlier (inflated denominators are rejected before minimizing): load noise
+ * does not repeat, a quadratic scan (~100) does every time.
  */
 function growth(f: (s: string) => unknown, make: (n: number) => string): number {
   const small = make(10_000)
@@ -30,14 +32,20 @@ function growth(f: (s: string) => unknown, make: (n: number) => string): number 
   let reps = 1
   while (reps < 1024 && run(f, small, reps) < 2) reps *= 2
   let ratio = Infinity
-  for (let attempt = 0; attempt < 3 && (attempt === 0 || (ratio >= LIMIT && ratio < 2 * LIMIT)); attempt++) {
-    let s = Infinity
-    let b = Infinity
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const pairs: { s: number; b: number }[] = []
     for (let t = 0; t < 5; t++) {
-      s = Math.min(s, run(f, small, reps))
-      b = Math.min(b, run(f, big, reps))
+      pairs.push({ s: run(f, small, reps), b: run(f, big, reps) })
     }
-    ratio = Math.min(ratio, b / Math.max(s, 1e-3))
+    // A pause that hits only the small sample inflates the denominator and can make a
+    // quadratic ratio look linear under min(b/s). Drop those pairs first.
+    const floor = Math.min(...pairs.map(p => p.s))
+    const kept = pairs.filter(p => p.s <= floor * 2)
+    const use = kept.length > 0 ? kept : pairs
+    const best = Math.min(...use.map(p => p.b / Math.max(p.s, 1e-3)))
+    ratio = Math.min(ratio, best)
+    // Clean enough: stop early. Still well under quadratic (~100).
+    if (ratio < LIMIT / 2) break
   }
   return ratio
 }

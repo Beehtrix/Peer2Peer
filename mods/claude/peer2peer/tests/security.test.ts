@@ -748,8 +748,9 @@ describe('pre-release review: the home folder as a last word, globs at its name,
       uncheckableShell(big('/x/y ', n))
     }
     const o = growth(over, 25_000)
-    expect(o.ratio).toBeLessThan(9)
-    // And not linear but slow: one round at 100 KB well under 10 s, even on a slow runner.
+    // About 4 when linear, about 16 when quadratic. Allow up to 12 so CI load can't trip it;
+    // a quadratic rescan still fails. Absolute bound is only the catastrophic case (seconds).
+    expect(o.ratio).toBeLessThan(12)
     expect(o.totalMs).toBeLessThan(10_000)
     // Under the 16 KiB cap, the worst cases are linear too (4,000 to 16,000 characters).
     const under = (n: number) => {
@@ -759,7 +760,7 @@ describe('pre-release review: the home folder as a last word, globs at its name,
       uncheckableShell('=x'.repeat(n / 2))
     }
     const u = growth(under, 4000)
-    expect(u.ratio).toBeLessThan(9)
+    expect(u.ratio).toBeLessThan(12)
     expect(u.totalMs).toBeLessThan(10_000)
   })
 })

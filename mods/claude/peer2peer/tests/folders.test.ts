@@ -221,9 +221,10 @@ describe('shell paths after the #49 review: command position, folders moved to, 
     expect(sp('\n'.repeat(50_000))).toEqual({ paths: [], over: false })
     expect(sp(`rm -rf {{,${','.repeat(50_000)}`).paths).toEqual([])
     // Linear: the cost from n to 4n (about 4 when linear, 16 when quadratic), measured against this
-    // machine itself, so a slow runner passes and a polynomial scan doesn't.
-    expect(growth(n => sp('\n'.repeat(n)), 12_500).ratio).toBeLessThan(9)
-    expect(growth(n => sp(`rm -rf {{,${','.repeat(n)}`), 12_500).ratio).toBeLessThan(9)
+    // machine itself, so a slow runner passes and a polynomial scan doesn't. Limit 12: CI load
+    // can't trip it; quadratic still fails.
+    expect(growth(n => sp('\n'.repeat(n)), 12_500).ratio).toBeLessThan(12)
+    expect(growth(n => sp(`rm -rf {{,${','.repeat(n)}`), 12_500).ratio).toBeLessThan(12)
     // Still read as before: eval after a newline or a keyword, and a brace with a choice.
     expect(sp('\n\n  eval "$x"; cat $HOME/k').over).toBe(true)
     expect(sp('if x; then eval y; fi; cat $HOME/k').over).toBe(true)

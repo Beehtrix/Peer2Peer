@@ -546,26 +546,55 @@ export const lastStatus = (w: World) => [...ran(w, 'status')].reverse()[0]?.argv
 /**
  * How a call's cost grows from input size n to 4n: about 4 when linear, about 16 when quadratic, against
  * the same machine (a slow runner cancels out). The number of calls per timing is raised until n's
- * timing is about 10 ms, so a timer tick can't hide the growth; each size is then the best of 7 runs.
- * `totalMs`: how long one round at 4n took, for a loose absolute bound beside the ratio.
+ * timing is about 10 ms, so a timer tick can't hide the growth.
+ *
+ * Each attempt times n and 4n as a paired sample (same load window), then keeps the lowest of those
+ * pair ratios among samples whose small timing is not an outlier (inflated denominators are rejected
+ * before minimizing). Taking independent "best of" for each size lets a quiet spell land only on n
+ * and inflate the ratio under CI load; a quadratic scan stays ~16 every time.
+ * `totalMs`: one round at 4n, for a loose absolute bound (seconds) beside the ratio.
  */
 export function growth(call: (n: number) => void, n: number): { ratio: number; totalMs: number } {
   const time = (m: number, reps: number) => {
-    let best = Infinity
-    for (let k = 0; k < 7; k++) {
-      const t0 = performance.now()
-      for (let i = 0; i < reps; i++) call(m)
-      best = Math.min(best, performance.now() - t0)
-    }
-    return best
+    const t0 = performance.now()
+    for (let i = 0; i < reps; i++) call(m)
+    return performance.now() - t0
   }
   call(n) // warm up (JIT)
+  call(4 * n)
   // Calibrated to about 10 ms; a re-timing a little under it (noise) is fine, but far under it means n
-  // can't be timed (the calls finish within a few timer ticks even repeated 4096 times).
+  // can't be timed (the calls finish within a few timer ticks even repeated 4096 times). A one-off
+  // pause can stop the first calibration early; if the verification probe is then too short, resume
+  // doubling until the probe is measurable or the cap is reached.
   let reps = 1
-  while (reps < 4096 && time(n, reps) < 10) reps *= 2
-  const small = time(n, reps)
-  if (small < 3) throw new Error(`growth: n=${n} is too small to time (${small.toFixed(2)} ms for ${reps} calls): use a larger n`)
-  const big = time(4 * n, reps)
-  return { ratio: big / small, totalMs: big / reps }
+  let probe = 0
+  for (;;) {
+    while (reps < 4096 && time(n, reps) < 10) reps *= 2
+    probe = time(n, reps)
+    if (probe >= 3) break
+    if (reps >= 4096) {
+      throw new Error(`growth: n=${n} is too small to time (${probe.toFixed(2)} ms for ${reps} calls): use a larger n`)
+    }
+    reps *= 2
+  }
+  let ratio = Infinity
+  let totalMs = Infinity
+  // Several attempts: keep the lowest pair ratio after rejecting inflated small timings.
+  // Load noise does not repeat; quadratic (~16) does.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const pairs: { small: number; big: number }[] = []
+    for (let k = 0; k < 7; k++) {
+      pairs.push({ small: time(n, reps), big: time(4 * n, reps) })
+    }
+    const floor = Math.min(...pairs.map(p => p.small))
+    const kept = pairs.filter(p => p.small <= floor * 2)
+    const use = kept.length > 0 ? kept : pairs
+    const best = Math.min(...use.map(p => p.big / Math.max(p.small, 1e-3)))
+    const bigOne = Math.min(...use.map(p => p.big / reps))
+    ratio = Math.min(ratio, best)
+    totalMs = Math.min(totalMs, bigOne)
+    // Clean enough: stop early. Still well under quadratic (~16).
+    if (ratio < 8) break
+  }
+  return { ratio, totalMs }
 }
