@@ -14467,9 +14467,13 @@ async function stillAllowed(app, item, views = /* @__PURE__ */ new Map()) {
     if (!own.devices.includes(item.tdid)) return "refused";
     relays = orderRelays(own.head.relays, own.relays).slice(0, 3);
   }
-  const caps = await app.capsFor(to, item.kind);
+  const caps = await app.capChoicesFor(to, item.kind);
   const candidates = [.../* @__PURE__ */ new Set([...relays, ...item.targets.map((t2) => t2.relay)])];
-  const targets = candidates.filter((r) => caps.has(r)).slice(0, 3).map((r) => ({ relay: r, cap: caps.get(r) }));
+  const targets = candidates.filter((r) => (caps.get(r)?.length ?? 0) > 0).slice(0, 3).map((r) => {
+    const [cap2, ...rest] = caps.get(r);
+    const fallback = rest.slice(0, MAX_FALLBACK_CAPS);
+    return { relay: r, cap: cap2, ...fallback.length > 0 ? { fallback } : {} };
+  });
   return targets.length > 0 ? { targets } : "refused";
 }
 var OUTBOX_TTL_MS, OUTBOX_PER_RECIPIENT, OUTBOX_MAX, OUTBOX_MAX_BYTES, OUTBOX_RETRY_MS, OUTBOX_RETRY_MAX_MS, OUTBOX_RECIPIENT_BYTES, OUTBOX_ANSWERED, OUTBOX_WINDOW, OUTBOX_STUCK_MS, OUTBOX_RETRYABLE, backoff;
@@ -21393,7 +21397,12 @@ var init_relay_client = __esm({
                 debug(this.opts.progress, `proof of work for ${t2.relay}: ${Date.now() - t0}ms`);
               }
               written = conn.isOpen;
-              const r = await conn.request(frame);
+              let r = await conn.request(frame);
+              const next = t2.fallback?.find((c) => c !== frame.cap);
+              if (r.t !== "sent" && relayCode(r.code ?? r.t) === "undeliverable" && next !== void 0) {
+                frame.cap = next;
+                r = await conn.request(frame);
+              }
               if (r.t === "sent") res.sent.push(t2.relay);
               else res.errors.push({ relay: t2.relay, code: relayCode(r.code ?? r.t), written: true });
             } catch (e) {
@@ -27572,7 +27581,8 @@ async function joinCircle(app, input, opts = {}) {
   const exp = await exportCircle(app, cid);
   if (exp) await sendSync(app, { circles: [exp] });
   if (!delivered.some((d) => d.relays.length > 0) && targets.length > 0) {
-    throw new CliError("undelivered", "joined locally, but the join was delivered via 0 relays: the owner doesn't know yet", { cid });
+    const codes = [...new Set(delivered.flatMap((d) => (d.errors ?? []).map((e) => e.code)))];
+    throw new CliError("undelivered", `joined locally, but the join was delivered via 0 relays${codes.length ? ` (${codes.join(", ")})` : ""}: the owner doesn't know yet`, { cid });
   }
   return {
     ...base,
@@ -29839,7 +29849,7 @@ function lockLogger(p) {
     if (waitedMs >= 10 || heldMs >= 50) debug(p, `lock ${basename6(dir)}: waited ${waitedMs}ms (${attempts2} tries), held ${heldMs}ms`);
   };
 }
-var DEVICE_INFO_EVERY_MS, DEVICE_INFO_RETRY_MS, ADMIT_KEEP_MS, CIRCLE_PUSH_MAX_VERSIONS, CIRCLE_PUSH_MAX_BYTES, RENEW_CERT_WITHIN_SEC, CLOSE_GRACE_MS, FETCHED_SLACK_MS, REPUBLISH_DOC_WITHIN_SEC, CAP_PRIORITY, App, TRANSIENT_PUBLISH_CODES;
+var DEVICE_INFO_EVERY_MS, DEVICE_INFO_RETRY_MS, ADMIT_KEEP_MS, CIRCLE_PUSH_MAX_VERSIONS, CIRCLE_PUSH_MAX_BYTES, RENEW_CERT_WITHIN_SEC, CLOSE_GRACE_MS, FETCHED_SLACK_MS, REPUBLISH_DOC_WITHIN_SEC, CAP_PRIORITY, MAX_FALLBACK_CAPS, firstCaps, App, TRANSIENT_PUBLISH_CODES;
 var init_app = __esm({
   "packages/p2p/src/app.ts"() {
     "use strict";
@@ -29868,6 +29878,8 @@ var init_app = __esm({
     FETCHED_SLACK_MS = 5e3;
     REPUBLISH_DOC_WITHIN_SEC = 7 * 86400;
     CAP_PRIORITY = (c) => c.kinds[0] === "*" ? 0 : 1;
+    MAX_FALLBACK_CAPS = 3;
+    firstCaps = (targets) => targets.map((t2) => ({ relay: t2.relay, ...t2.cap !== void 0 ? { cap: t2.cap } : {} }));
     App = class {
       /** The person's front end vouched for this command (P2P_PERSON_TOKEN, checked once and removed: projects.ts). */
       front = false;
@@ -30801,6 +30813,14 @@ var init_app = __esm({
       }
       /** Caps we hold that let us reach `to` with `kind`, by relay (best first). */
       async capsFor(to, kind, extra = []) {
+        return new Map([...await this.capChoicesFor(to, kind, extra)].map(([r, caps]) => [r, caps[0]]));
+      }
+      /**
+       * Every cap we hold that lets us reach `to` with `kind`, by relay, best first. The best one can be
+       * dead at the relay while a later one works: a friend cap revoked by a block (an unblock issues no
+       * new one) next to a co-member's join cap, and the order between them is only their expiry (#127).
+       */
+      async capChoicesFor(to, kind, extra = []) {
         const now = nowSec();
         const cands = [];
         if (to === this.userId) {
@@ -30825,8 +30845,17 @@ var init_app = __esm({
         }
         const usable = cands.filter((c) => c.exp > now + 60 && capAllowsKind(c.kinds, kind)).sort((a, b) => CAP_PRIORITY(a) - CAP_PRIORITY(b) || b.exp - a.exp);
         const out = /* @__PURE__ */ new Map();
-        for (const c of usable) for (const r of c.relays) if (!out.has(r)) out.set(r, c.jws);
-        return out;
+        for (const c of usable) {
+          const id2 = capPeek(c.jws)?.capid ?? c.jws;
+          for (const r of c.relays) {
+            const e = out.get(r) ?? { jws: [], ids: /* @__PURE__ */ new Set() };
+            if (e.ids.has(id2)) continue;
+            e.ids.add(id2);
+            e.jws.push(c.jws);
+            out.set(r, e);
+          }
+        }
+        return new Map([...out].map(([r, e]) => [r, e.jws]));
       }
       /** Records a cap this device issued, so it can be revoked later (§5.3). */
       async recordIssued(capJws) {
@@ -30859,7 +30888,7 @@ var init_app = __esm({
         for (const [i, res] of results.entries()) {
           for (const r of res.sent) sentVia.add(r);
           for (const e of res.errors) errors.push({ did: outgoing[i].d, relay: e.relay, code: e.code, ...e.written ? { written: true } : {} });
-          if (res.sent.length === 0) unsent.push({ did: outgoing[i].d, env: outgoing[i].env, targets, codes: res.errors.map((e) => e.code) });
+          if (res.sent.length === 0) unsent.push({ did: outgoing[i].d, env: outgoing[i].env, targets: firstCaps(targets), codes: res.errors.map((e) => e.code) });
         }
         return { userId: to, devices: sealed, relays: [...sentVia], ...errors.length > 0 ? { errors } : {}, ...unsent.length > 0 ? { unsent } : {} };
       }
@@ -30869,14 +30898,14 @@ var init_app = __esm({
        */
       async seal(to, kind, session, plaintext, opts = {}) {
         const { targets, outgoing } = await this.sealCopies(to, kind, session, plaintext, opts);
-        return outgoing.map(({ d, env }) => ({ did: d, env, targets }));
+        return outgoing.map(({ d, env }) => ({ did: d, env, targets: firstCaps(targets) }));
       }
       async sealCopies(to, kind, session, plaintext, opts) {
         const view = to === this.userId ? await this.ownView() : await this.viewFor(to, { refresh: opts.refresh, hint: opts.hint });
         if (!view) throw new CliError("unknown_user", `no identity document for ${to}: can't find their devices or relays`);
         const devices2 = view.devices.filter((d) => (to !== this.userId || d !== this.did || opts.onlyDevices?.includes(d) === true) && (!opts.onlyDevices || opts.onlyDevices.includes(d)));
         const relays = orderRelays(view.head.relays, view.relays).slice(0, 3);
-        const caps = await this.capsFor(to, kind, opts.extraCaps);
+        const caps = await this.capChoicesFor(to, kind, opts.extraCaps);
         const resolveCert = storeCertResolver(this.store);
         const errors = [];
         const ready = [];
@@ -30894,7 +30923,11 @@ var init_app = __esm({
         }
         const seqs = ready.length > 0 ? await this.state.nextSeqs(session.own, session.sid, ready.length) : [];
         if (opts.beforeSend && ready.length > 0) await opts.beforeSend(ready.map((r, i) => ({ did: r.d, seq: seqs[i] })));
-        const targets = relays.map((r) => ({ relay: r, cap: caps.get(r) })).filter((t2) => t2.cap !== void 0 || kind === "contact");
+        const targets = relays.map((r) => {
+          const [cap2, ...rest] = caps.get(r) ?? [];
+          const fallback = rest.slice(0, MAX_FALLBACK_CAPS);
+          return { relay: r, cap: cap2, ...fallback.length > 0 ? { fallback } : {} };
+        }).filter((t2) => t2.cap !== void 0 || kind === "contact");
         const outgoing = [];
         for (const [i, { d, kpk }] of ready.entries()) {
           const env = sealEnvelopeV3({
