@@ -69,6 +69,14 @@ export interface RelayLimits {
   restrictedIdentityPerIssPerHour: number;
   /** Frames of any type per connection per minute. */
   framesPerConnPerMinute: number;
+  /**
+   * Bytes read from clients and not yet handled, across all connections
+   * (src/inbound.ts). Past it, socket reads of connections holding more than
+   * a 16 KiB reserve are paused; past twice it, of every connection partway
+   * through a message. 0: 1/32 of the relay's memory (the container limit,
+   * or the machine's memory), between 4 and 32 MiB.
+   */
+  inboundBufferBytes: number;
   /** Envelope bytes sent per connection, and per source IP (/64 for IPv6), per minute. */
   sendBytesPerConnPerMinute: number;
   sendBytesPerIpPerMinute: number;
@@ -179,6 +187,7 @@ export const DEFAULT_LIMITS: Readonly<RelayLimits> = Object.freeze({
   restrictedTimeoutSec: 60,
   restrictedIdentityPerIssPerHour: 6,
   framesPerConnPerMinute: 600,
+  inboundBufferBytes: 0,
   sendBytesPerConnPerMinute: 8 * 1024 * 1024,
   sendBytesPerIpPerMinute: 32 * 1024 * 1024,
   storeMaxBytes: 4 * 1024 * 1024 * 1024,
