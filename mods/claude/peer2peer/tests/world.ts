@@ -559,7 +559,7 @@ export const GROWTH_LIMIT = 10
  * timing is about 10 ms, so a timer tick can't hide the growth.
  *
  * Each attempt times n and 4n as a paired sample (same load window), drops the pairs whose small timing
- * is an outlier (more than 2x the fastest one), and takes the median of the remaining pairs' ratios. The
+ * is an outlier (more than 1.25x the fastest one), and takes the median of the remaining pairs' ratios. The
  * median ignores both a lucky and an unlucky pair; a minimum would pick a pair whose small run was
  * slowed and make a quadratic scan look cheaper than it is. Independent "best of" timings for each
  * size would let a quiet spell land on only one size. The lowest attempt median is kept, so a noisy
@@ -597,7 +597,7 @@ export function growth(call: (n: number) => void, n: number): { ratio: number; t
       pairs.push({ small: time(n, reps), big: time(4 * n, reps) })
     }
     const floor = Math.min(...pairs.map(p => p.small))
-    const kept = pairs.filter(p => p.small <= floor * 2)
+    const kept = pairs.filter(p => p.small <= floor * 1.25)
     const use = kept.length > 0 ? kept : pairs
     const ratios = use.map(p => p.big / Math.max(p.small, 1e-3)).sort((x, y) => x - y)
     const median = (ratios[(ratios.length - 1) >> 1]! + ratios[ratios.length >> 1]!) / 2

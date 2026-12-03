@@ -20,9 +20,10 @@ function run(f: (s: string) => unknown, input: string, reps: number): number {
  * Relative, so a slow runner passes: the repeat count is calibrated so the 10 KB timing is at least ~2 ms
  * (well above timer noise). Each sample times 10 KB then 100 KB as a pair (same load window) and records
  * that pair's ratio; independent "best of" for each size lets a quiet spell land only on the small input
- * and look quadratic under CI load. Several attempts keep the lowest pair ratio among samples whose
- * small timing is not an outlier (inflated denominators are rejected before minimizing): load noise
- * does not repeat, a quadratic scan (~100) does every time.
+ * and look quadratic under CI load. Pairs whose small timing is an outlier (inflated denominator) are
+ * dropped, and each attempt takes the median of the remaining ratios (a minimum would let one slowed
+ * small run make a quadratic scan look cheaper). The lowest attempt median is kept: load noise does not
+ * repeat, a quadratic scan (~100) does every time.
  */
 function growth(f: (s: string) => unknown, make: (n: number) => string): number {
   const small = make(10_000)
@@ -37,13 +38,14 @@ function growth(f: (s: string) => unknown, make: (n: number) => string): number 
     for (let t = 0; t < 5; t++) {
       pairs.push({ s: run(f, small, reps), b: run(f, big, reps) })
     }
-    // A pause that hits only the small sample inflates the denominator and can make a
-    // quadratic ratio look linear under min(b/s). Drop those pairs first.
+    // A pause that hits only the small sample inflates the denominator and makes a quadratic ratio
+    // look smaller. Drop those pairs first, then take the median of what is left.
     const floor = Math.min(...pairs.map(p => p.s))
-    const kept = pairs.filter(p => p.s <= floor * 2)
+    const kept = pairs.filter(p => p.s <= floor * 1.25)
     const use = kept.length > 0 ? kept : pairs
-    const best = Math.min(...use.map(p => p.b / Math.max(p.s, 1e-3)))
-    ratio = Math.min(ratio, best)
+    const ratios = use.map(p => p.b / Math.max(p.s, 1e-3)).sort((x, y) => x - y)
+    const median = (ratios[(ratios.length - 1) >> 1]! + ratios[ratios.length >> 1]!) / 2
+    ratio = Math.min(ratio, median)
     // Clean enough: stop early. Still well under quadratic (~100).
     if (ratio < LIMIT / 2) break
   }
